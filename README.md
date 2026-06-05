@@ -37,8 +37,16 @@ pip install -r requirements.txt
 python main.py
 ```
 
-> **Første gang:** modellen (~500 MB) lastes ned automatisk fra Hugging Face.
+> **Første gang:** modellen (~500 MB) lastes normalt ned automatisk fra Hugging Face.
 > Det tar litt tid — vent på grønn status-indikator øverst til høyre.
+>
+> Hvis bedrifts-PC-en blokkerer Hugging Face, kan du bruke en lokal modellkopi i stedet.
+> Legg disse filene i `models/chatterbox/` eller pek til mappen via `CHATTERBOX_MODEL_DIR`
+> eller `model_dir` i `config/settings.json`:
+> `ve.pt`, `t3_mtl23ls_v2.safetensors`, `s3gen.pt`, `grapheme_mtl_merged_expanded_v1.json`, `Cangjie5_TC.json`
+>
+> Hvis du vil bruke appen uten aktiv stemme-kloning, må lokal modellmappe også inneholde
+> `conds.pt` (innebygd standardstemme). Uten `conds.pt` må du velge en aktiv stemme i Admin.
 
 ---
 
@@ -105,9 +113,10 @@ pa_announcer/
 |---|---|
 | `chatterbox-tts not installed` | `pip install chatterbox-tts` |
 | Lyd spilles på feil enhet | Admin → Lyd-enhet, velg riktig utgang |
-| Modell laster ikke | Sjekk internett første gang; modellen caches lokalt etter det |
+| Modell laster ikke | Sjekk internett første gang, eller bruk lokal modellmappe som beskrevet over |
 | `Python 3.11 required` | Bruk `pyenv` eller last ned Python 3.11 fra python.org |
 | Treg generering | Normalt på CPU; første kunngjøring tar lengst tid (warm-up) |
+| `Please prepare_conditionals first...` / "Ingen standardstemme er tilgjengelig" | Velg aktiv stemme i Admin → Stemmer, eller legg `conds.pt` i `models/chatterbox/` |
 
 ---
 

@@ -21,6 +21,7 @@ DEFAULTS = {
     "default_message_template": "Kan {name} komme til kontoret, takk.",
     "active_voice": None,
     "pa_device_name": None,
+    "model_dir": None,
     "language": "no",
     "exaggeration": 0.5,
     "cfg_weight": 3.0,

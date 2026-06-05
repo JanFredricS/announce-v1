@@ -7,12 +7,22 @@
     {
       "name": "Tom",
       "display": "Tom"
+    },
+    {
+      "name": "Bjørn",
+      "display": "Bjørn"
+    },
+    {
+      "name": "Knut",
+      "display": "Knut"
     }
   ],
   "default_message_template": "Kan {name} komme til kontoret, takk.",
-  "active_voice": null,
-  "pa_device_name": "Jan’s AirPods Pro",
+  "active_voice": "valborg.m4a",
+  "pa_device_name": "Speakers (Jabra SPEAK 410 USB)",
   "language": "no",
   "exaggeration": 0.5,
-  "cfg_weight": 3.0
+  "cfg_weight": 3.0,
+  "model_dir": null,
+  "play_intro_jingle": true
 }

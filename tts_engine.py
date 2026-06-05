@@ -7,6 +7,7 @@ import os
 import threading
 import hashlib
 import json
+from pathlib import Path
 import numpy as np
 from typing import Optional, Callable
 
@@ -22,6 +23,13 @@ import config_manager as cfg_mgr
 _model = None
 _model_lock = threading.Lock()
 _model_loading = False
+
+_REQUIRED_MODEL_FILES = {
+    "ve.pt",
+    "t3_mtl23ls_v2.safetensors",
+    "s3gen.pt",
+    "grapheme_mtl_merged_expanded_v1.json",
+}
 
 
 def _normalize_text_for_cache(text: str) -> str:
@@ -69,6 +77,117 @@ def _log(msg: str):
     print(f"[{ts}] {msg}", flush=True)
 
 
+def _find_local_model_dir() -> Optional[Path]:
+    """Return a local checkpoint dir if configured and complete."""
+    cfg = cfg_mgr.load()
+    candidates = [
+        cfg.get("model_dir"),
+        os.getenv("CHATTERBOX_MODEL_DIR"),
+        cfg_mgr.BASE_DIR / "models" / "chatterbox",
+    ]
+
+    seen = set()
+    for candidate in candidates:
+        if not candidate:
+            continue
+        path = Path(candidate).expanduser()
+        try:
+            path = path.resolve()
+        except OSError:
+            path = path.absolute()
+
+        if path in seen or not path.is_dir():
+            continue
+        seen.add(path)
+
+        missing = sorted(name for name in _REQUIRED_MODEL_FILES if not (path / name).is_file())
+        if missing:
+            _log(f"Ignoring local model dir {path} (missing: {', '.join(missing)})")
+            continue
+
+        return path
+
+    return None
+
+
+def _build_generation_kwargs(
+    model,
+    text: str,
+    language: str,
+    exaggeration: float,
+    cfg_weight: float,
+    voice_path: Optional[str],
+) -> dict:
+    """Build validated kwargs for model.generate()."""
+    kwargs = {
+        "text": text,
+        "exaggeration": exaggeration,
+        "cfg_weight": cfg_weight,
+    }
+
+    if language:
+        kwargs["language_id"] = language
+
+    valid_voice_prompt = bool(voice_path and os.path.isfile(voice_path))
+    if valid_voice_prompt:
+        kwargs["audio_prompt_path"] = voice_path
+        _log(f"Using voice clone: {voice_path}")
+        return kwargs
+
+    # Chatterbox multilingual requires either prepared conditionals or an audio prompt path.
+    if getattr(model, "conds", None) is None:
+        raise RuntimeError(
+            "Ingen standardstemme er tilgjengelig i modellen. "
+            "Velg en aktiv stemme i Admin -> Stemmer, eller legg til conds.pt i lokal modellmappe."
+        )
+
+    return kwargs
+
+
+def _ensure_perth_watermarker_available() -> None:
+    """Ensure Chatterbox can construct a watermarker on constrained environments."""
+    try:
+        import perth
+    except Exception as exc:
+        _log(f"Perth import warning: {exc}")
+        return
+
+    wm_cls = getattr(perth, "PerthImplicitWatermarker", None)
+    if callable(wm_cls):
+        return
+
+    dummy_cls = getattr(perth, "DummyWatermarker", None)
+    if callable(dummy_cls):
+        perth.PerthImplicitWatermarker = dummy_cls
+        _log("Perth implicit watermarker unavailable; using dummy watermarker fallback.")
+
+
+def _enable_local_cangjie_override(local_model_dir: Path) -> None:
+    """Prefer local Cangjie mapping file to avoid network calls on locked-down PCs."""
+    cangjie_path = local_model_dir / "Cangjie5_TC.json"
+    if not cangjie_path.is_file():
+        return
+
+    try:
+        import huggingface_hub
+    except Exception as exc:
+        _log(f"huggingface_hub import warning: {exc}")
+        return
+
+    original = huggingface_hub.hf_hub_download
+
+    def _local_first_hf_hub_download(*args, **kwargs):
+        filename = kwargs.get("filename")
+        if filename is None and len(args) >= 2:
+            filename = args[1]
+        if filename == "Cangjie5_TC.json":
+            return str(cangjie_path)
+        return original(*args, **kwargs)
+
+    huggingface_hub.hf_hub_download = _local_first_hf_hub_download
+    _log(f"Using local Cangjie mapping: {cangjie_path}")
+
+
 def get_model():
     """Lazy-load the Chatterbox Multilingual model (once, thread-safe)."""
     global _model, _model_loading
@@ -80,15 +199,25 @@ def get_model():
                 import torch
                 _log(f"Torch version: {torch.__version__}")
 
+                _ensure_perth_watermarker_available()
+
+                local_model_dir = _find_local_model_dir()
+                if local_model_dir:
+                    _enable_local_cangjie_override(local_model_dir)
+
                 # MPS (Apple Silicon) can hang with some diffusers versions — use cpu
-                device = "cpu"
+                device = torch.device("cpu")
                 _log(f"Using device: {device}")
 
                 _log("Importing ChatterboxMultilingualTTS...")
                 from chatterbox.mtl_tts import ChatterboxMultilingualTTS
 
-                _log("Calling from_pretrained() — this may take 20–60s first time...")
-                _model = ChatterboxMultilingualTTS.from_pretrained(device=device)
+                if local_model_dir:
+                    _log(f"Loading model from local directory: {local_model_dir}")
+                    _model = ChatterboxMultilingualTTS.from_local(local_model_dir, device=str(device))
+                else:
+                    _log("Calling from_pretrained() — this may take 20–60s first time...")
+                    _model = ChatterboxMultilingualTTS.from_pretrained(device=device)
                 _log(f"Model loaded OK. Sample rate: {_model.sr}")
 
             except ImportError:
@@ -96,6 +225,19 @@ def get_model():
                     "chatterbox-tts not installed.\n"
                     "Run: pip install chatterbox-tts"
                 )
+            except Exception as exc:
+                if "huggingface" in str(exc).lower() or "hf_hub" in str(exc).lower():
+                    raise RuntimeError(
+                        "Model download failed. This app uses Hugging Face by default on first run.\n\n"
+                        "Alternative: copy the Chatterbox model files into models/chatterbox/ or set CHATTERBOX_MODEL_DIR / config.model_dir.\n"
+                        "Required files: ve.pt, t3_mtl23ls_v2.safetensors, s3gen.pt, grapheme_mtl_merged_expanded_v1.json"
+                    ) from exc
+                if "NoneType" in str(exc) and "callable" in str(exc):
+                    raise RuntimeError(
+                        "Model initialization failed in the watermark module.\n"
+                        "Try reinstalling dependencies: pip install --upgrade chatterbox-tts resemble-perth"
+                    ) from exc
+                raise
             finally:
                 _model_loading = False
         return _model
@@ -185,18 +327,14 @@ def generate_and_play(
                 _log("Getting model...")
                 model = get_model()
 
-                kwargs = {
-                    "text": text,
-                    "exaggeration": exaggeration,
-                    "cfg_weight": cfg_weight,
-                }
-
-                if language:
-                    kwargs["language_id"] = language
-
-                if voice_path and os.path.isfile(voice_path):
-                    kwargs["audio_prompt_path"] = voice_path
-                    _log(f"Using voice clone: {voice_path}")
+                kwargs = _build_generation_kwargs(
+                    model=model,
+                    text=text,
+                    language=language,
+                    exaggeration=exaggeration,
+                    cfg_weight=cfg_weight,
+                    voice_path=voice_path,
+                )
 
                 _log(f"Generating speech: '{text[:60]}...' lang={language}")
                 wav_tensor = model.generate(**kwargs)
@@ -243,14 +381,14 @@ def pregenerate_wav(
 ) -> tuple[np.ndarray, int]:
     """Generate and return (wav_array, sample_rate) synchronously."""
     model = get_model()
-    kwargs = {
-        "text": text,
-        "exaggeration": exaggeration,
-        "cfg_weight": cfg_weight,
-        "language_id": language,
-    }
-    if voice_path and os.path.isfile(voice_path):
-        kwargs["audio_prompt_path"] = voice_path
+    kwargs = _build_generation_kwargs(
+        model=model,
+        text=text,
+        language=language,
+        exaggeration=exaggeration,
+        cfg_weight=cfg_weight,
+        voice_path=voice_path,
+    )
 
     wav_tensor = model.generate(**kwargs)
     try:

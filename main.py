@@ -14,8 +14,20 @@ import os
 import shutil
 from pathlib import Path
 
+
+import numpy as np                          
+import sounddevice as sd                    
+from pydub import AudioSegment             
+
+
 import config_manager as cfg_mgr
 import tts_engine as tts
+
+
+# ─── Paths ────────────────────────────────────────────────────────────────────
+APP_DIR = Path(__file__).resolve().parent
+SOUNDS_DIR = Path("sounds")                 
+JINGLE_FILE = SOUNDS_DIR / "airport_announcement.wav"   
 
 # ─── Color palette ────────────────────────────────────────────────────────────
 C = {
@@ -220,6 +232,23 @@ class PAAnnouncerApp(tk.Tk):
                   activebackground=C["border"], activeforeground=C["text"],
                   command=self._reset_message_to_template).pack(
                   anchor="e", pady=(4, 12))
+        
+        # ── Intro jingle checkbox ─────────────────────────────── ← NEW
+        self._jingle_var = tk.BooleanVar(
+            value=self.cfg.get("play_intro_jingle", False))
+        self._jingle_check = tk.Checkbutton(
+            frame,
+            text="🔔  Spill intro-jingle",
+            variable=self._jingle_var,
+            bg=C["bg"], fg=C["text"],
+            selectcolor=C["surface2"],
+            activebackground=C["bg"],
+            activeforeground=C["text"],
+            font=FONT_SMALL,
+            cursor="hand2",
+            command=self._toggle_jingle,
+        )
+        self._jingle_check.pack(anchor="w", pady=(0, 10))
 
         # Announce button
         self._announce_btn = self._mk_btn(
@@ -334,7 +363,51 @@ class PAAnnouncerApp(tk.Tk):
         msg = cfg_mgr.build_message(tmpl, name)
         self._msg_entry.delete("1.0", tk.END)
         self._msg_entry.insert("1.0", msg)
+    
+    # ─── Jingle toggle (persist immediately) ──────────────────── ← NEW ──────
 
+    def _toggle_jingle(self):
+        self.cfg["play_intro_jingle"] = self._jingle_var.get()
+        cfg_mgr.save(self.cfg)
+
+    # ─── Play audio file helper ───────────────────────────────── 
+
+    @staticmethod
+    def _play_audio_file(file_path: Path, device_index: int | None):
+        """Load an audio file and play on the PA device, blocking until done.
+        Uses soundfile for WAV/FLAC/OGG, falls back to pydub+ffmpeg for m4a/mp3."""
+        import soundfile as sf
+
+        file_str = str(file_path)
+        suffix = file_path.suffix.lower()
+
+        # soundfile handles WAV, FLAC, OGG natively (no ffmpeg needed)
+        if suffix in (".wav", ".flac", ".ogg"):
+            data, samplerate = sf.read(file_str, dtype="float32")
+            sd.play(data, samplerate=samplerate, device=device_index)
+            sd.wait()
+        else:
+            # For m4a/mp3/etc → decode via pydub (requires ffmpeg)
+            try:
+                audio = AudioSegment.from_file(file_str)
+            except Exception as e:
+                # Fallback: try converting m4a to wav first using built-in approach
+                raise RuntimeError(
+                    f"Kunne ikke dekode {file_path.name}. "
+                    f"Installer ffmpeg eller konverter filen til WAV.\n"
+                    f"Last ned: https://www.gyan.dev/ffmpeg/builds/\n"
+                    f"Original feil: {e}"
+                )
+            samples = np.array(audio.get_array_of_samples(), dtype=np.float32)
+            bit_depth = audio.sample_width * 8
+            samples /= float(2 ** (bit_depth - 1))
+            if audio.channels > 1:
+                samples = samples.reshape(-1, audio.channels)
+            sd.play(samples, samplerate=audio.frame_rate, device=device_index)
+            sd.wait()
+
+
+    # 
     # ─── Announce ─────────────────────────────────────────────────────────────
 
     def _do_announce(self):
@@ -362,6 +435,39 @@ class PAAnnouncerApp(tk.Tk):
         voice_file = self.cfg.get("active_voice")
         voice_path = cfg_mgr.voice_path(voice_file) if voice_file else None
 
+        if not (voice_path and os.path.isfile(voice_path)):
+            try:
+                model = tts.get_model()
+                if getattr(model, "conds", None) is None:
+                    messagebox.showwarning(
+                        "Stemme kreves",
+                        "Denne lokale modellen mangler standardstemme (conds.pt).\n"
+                        "Velg en aktiv stemme i Admin → Stemmer før du kunngjør."
+                    )
+                    return
+            except Exception:
+                pass
+
+        # ── Branch: jingle → TTS  or  TTS only ────────────── ← CHANGED
+        play_jingle = (
+            self._jingle_var.get()
+            and JINGLE_FILE.exists()
+        )
+
+        if play_jingle:
+            # Run jingle + TTS sequentially in a background thread
+            self._on_tts_start()
+            threading.Thread(
+                target=self._jingle_then_tts,
+                args=(text, voice_path, device_index),
+                daemon=True,
+            ).start()
+        else:
+            # Original path — TTS only
+            self._fire_tts(text, voice_path, device_index)
+
+    def _fire_tts(self, text, voice_path, device_index):       # ← NEW helper
+        """Kick off TTS generation + playback (unchanged logic, extracted)."""
         tts.generate_and_play(
             text=text,
             voice_path=voice_path,
@@ -373,6 +479,33 @@ class PAAnnouncerApp(tk.Tk):
             on_done=self._on_tts_done,
             on_error=self._on_tts_error,
         )
+
+    def _jingle_then_tts(self, text, voice_path, device_index):  # ← NEW
+        """Background thread: play intro jingle, then hand off to TTS."""
+        try:
+            self._dispatch_ui(
+                self._bar_label.configure, text="Spiller intro-jingle…")
+            self._play_audio_file(JINGLE_FILE, device_index)
+        except Exception as exc:
+            print(f"[jingle] playback error: {exc}", flush=True)
+            # Continue to TTS even if jingle fails
+
+        # Now generate and play the announcement.
+        # _fire_tts uses its own on_start callback, but we are already
+        # in "busy" state so override on_start to a no-op.
+        tts.generate_and_play(
+            text=text,
+            voice_path=voice_path,
+            device_index=device_index,
+            language=self.cfg.get("language", "no"),
+            exaggeration=self.cfg.get("exaggeration", 0.5),
+            cfg_weight=self.cfg.get("cfg_weight", 3.0),
+            on_start=lambda: self._dispatch_ui(
+                self._bar_label.configure, text="Genererer tale…"),
+            on_done=self._on_tts_done,
+            on_error=self._on_tts_error,
+        )
+
 
     def _on_tts_start(self):
         self._dispatch_ui(self._apply_tts_state, True)
@@ -504,6 +637,7 @@ class PAAnnouncerApp(tk.Tk):
         self._populate_name_grid()
         self._refresh_device_index()
         self._update_voice_label()
+        self._jingle_var.set(self.cfg.get("play_intro_jingle", False))
 
 
 # ─── Admin Window ─────────────────────────────────────────────────────────────
@@ -770,6 +904,30 @@ class AdminWindow(tk.Toplevel):
         self._template_text.insert("1.0",
             self.cfg.get("default_message_template",
                          "Kan {name} komme til kontoret, takk."))
+        
+        # ── Intro jingle toggle (also in Admin) ──────────────── 
+        jingle_frame = tk.Frame(frame, bg=C["bg"])
+        jingle_frame.pack(fill=tk.X, padx=12, pady=(0, 12))
+
+        self._admin_jingle_var = tk.BooleanVar(
+            value=self.cfg.get("play_intro_jingle", False))
+        tk.Checkbutton(
+            jingle_frame,
+            text="🔔  Spill intro-jingle før kunngjøring (airport_announcement.m4a)",
+            variable=self._admin_jingle_var,
+            bg=C["bg"], fg=C["text"],
+            selectcolor=C["surface2"],
+            activebackground=C["bg"],
+            activeforeground=C["text"],
+            font=FONT_SMALL,
+        ).pack(anchor="w")
+
+        jingle_status = "✅ Funnet" if JINGLE_FILE.exists() else "⚠ Ikke funnet"
+        tk.Label(jingle_frame,
+                 text=f"Fil: {JINGLE_FILE}  —  {jingle_status}",
+                 bg=C["bg"], fg=C["text_dim"], font=FONT_SMALL).pack(
+                 anchor="w", padx=(24, 0), pady=(2, 0))
+        # ──────────────────────────────────────────────────────── 
 
         # Language
         lang_row = tk.Frame(frame, bg=C["bg"])
@@ -907,6 +1065,10 @@ class AdminWindow(tk.Toplevel):
         tmpl = self._template_text.get("1.0", tk.END).strip()
         if tmpl:
             self.cfg["default_message_template"] = tmpl
+        
+        # Intro jingle setting                              
+        self.cfg["play_intro_jingle"] = self._admin_jingle_var.get()
+
 
         # Language — extract code
         lang_str = self._lang_var.get()
