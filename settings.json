@@ -1,0 +1,14 @@
+{
+  "employees": [
+    {"name": "Erik", "display": "Erik"},
+    {"name": "Kari", "display": "Kari"},
+    {"name": "Lars", "display": "Lars"},
+    {"name": "Ingrid", "display": "Ingrid"}
+  ],
+  "default_message_template": "Kan {name} komme til kontoret, takk.",
+  "active_voice": null,
+  "pa_device_name": null,
+  "language": "no",
+  "exaggeration": 0.5,
+  "cfg_weight": 3.0
+}

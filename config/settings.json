@@ -1,0 +1,18 @@
+{
+  "employees": [
+    {
+      "name": "Bjarte",
+      "display": "Bjarte"
+    },
+    {
+      "name": "Tom",
+      "display": "Tom"
+    }
+  ],
+  "default_message_template": "Kan {name} komme til kontoret, takk.",
+  "active_voice": null,
+  "pa_device_name": "Jan’s AirPods Pro",
+  "language": "no",
+  "exaggeration": 0.5,
+  "cfg_weight": 3.0
+}

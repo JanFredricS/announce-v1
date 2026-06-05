@@ -1,0 +1,26 @@
+# PA Announcer — Python 3.11 required (chatterbox-tts constraint)
+#
+# Install steps:
+#   python -m venv venv
+#   source venv/bin/activate     # Windows: venv\Scripts\activate
+#   pip install -r requirements.txt
+
+# ── TTS ──────────────────────────────────────────────────────────────────────
+chatterbox-tts>=0.1.7            # Chatterbox Multilingual (23 languages)
+
+# ── Audio output (explicit device routing) ───────────────────────────────────
+sounddevice>=0.4.6
+soundfile>=0.12.1
+
+# ── PyTorch (CPU — change index URL for CUDA if available) ───────────────────
+# CPU-only (works everywhere):
+torch>=2.0.0
+torchaudio>=2.0.0
+
+# For NVIDIA GPU (comment out the CPU line above, uncomment below):
+# torch==2.6.0 --index-url https://download.pytorch.org/whl/cu124
+# torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cu124
+
+# ── Stdlib only — no extra deps needed for Tkinter ───────────────────────────
+# tkinter ships with Python on Windows and most Linux distros
+# macOS: install python via pyenv or official installer (not Homebrew)
